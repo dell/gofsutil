@@ -75,6 +75,8 @@ func (fs *FS) mount(
 	source, target, fsType string,
 	opts ...string,
 ) error {
+	// internal gofsutil control tokens must never reach mount(8)
+	opts = stripInternalOptions(opts)
 	// All Linux distributes should support bind mounts.
 	if opts, ok := isBindFunc(fs, ctx, opts...); ok {
 		return bindMountFunc(fs, ctx, source, target, opts...)

@@ -412,6 +412,97 @@ type MockFS struct {
 	FS
 }
 
+func TestFormatDefaultsToExt4(t *testing.T) {
+	tmpDir := t.TempDir()
+	capturePath := filepath.Join(tmpDir, "args")
+	mkfsPath := filepath.Join(tmpDir, "mkfs.ext4")
+	script := "#!/bin/sh\nprintf '%s\\n' \"$@\" > \"$CAPTURE\"\n"
+	require.NoError(t, os.WriteFile(mkfsPath, []byte(script), 0o700))
+
+	originalPath := os.Getenv("PATH")
+	originalCapture := os.Getenv("CAPTURE")
+	defer func() {
+		_ = os.Setenv("PATH", originalPath)
+		_ = os.Setenv("CAPTURE", originalCapture)
+	}()
+	require.NoError(t, os.Setenv("PATH", tmpDir+string(os.PathListSeparator)+originalPath))
+	require.NoError(t, os.Setenv("CAPTURE", capturePath))
+
+	err := (&FS{}).format(context.Background(), "/dev/test", "/mnt/test", "")
+	require.NoError(t, err)
+
+	args, err := os.ReadFile(capturePath)
+	require.NoError(t, err)
+	assert.Contains(t, string(args), "-F")
+	assert.Contains(t, string(args), "/dev/test")
+}
+
+func TestFormatAndMountXFSOmitsLegacyV4Flags(t *testing.T) {
+	tmpDir := t.TempDir()
+	capturePath := filepath.Join(tmpDir, "args")
+	statePath := filepath.Join(tmpDir, "mount-attempted")
+	for _, command := range []string{"mkfs.xfs", "mount"} {
+		commandPath := filepath.Join(tmpDir, command)
+		script := "#!/bin/sh\n"
+		if command == "mkfs.xfs" {
+			script += "printf '%s\n' \"$@\" > \"$CAPTURE\"\n"
+		} else {
+			script += "if [ ! -f \"$MOUNT_STATE\" ]; then touch \"$MOUNT_STATE\"; exit 1; fi\n"
+		}
+		require.NoError(t, os.WriteFile(commandPath, []byte(script), 0o700))
+	}
+
+	originalPath := os.Getenv("PATH")
+	originalCapture := os.Getenv("CAPTURE")
+	originalMountState := os.Getenv("MOUNT_STATE")
+	originalGetExec := getExecCommandCombinedOutput
+	defer func() {
+		_ = os.Setenv("PATH", originalPath)
+		_ = os.Setenv("CAPTURE", originalCapture)
+		_ = os.Setenv("MOUNT_STATE", originalMountState)
+		getExecCommandCombinedOutput = originalGetExec
+	}()
+	require.NoError(t, os.Setenv("PATH", tmpDir+string(os.PathListSeparator)+originalPath))
+	require.NoError(t, os.Setenv("CAPTURE", capturePath))
+	require.NoError(t, os.Setenv("MOUNT_STATE", statePath))
+	getExecCommandCombinedOutput = func(_ string, _ ...string) ([]byte, error) {
+		return []byte("\n"), nil
+	}
+
+	err := (&FS{}).formatAndMount(context.Background(), "/dev/test", "/mnt/test", "xfs")
+	require.NoError(t, err)
+
+	args, err := os.ReadFile(capturePath)
+	require.NoError(t, err)
+	assert.NotContains(t, string(args), "crc=0")
+	assert.NotContains(t, string(args), "finobt=0")
+}
+
+func TestFormatXFSOmitsLegacyV4Flags(t *testing.T) {
+	tmpDir := t.TempDir()
+	capturePath := filepath.Join(tmpDir, "args")
+	mkfsPath := filepath.Join(tmpDir, "mkfs.xfs")
+	script := "#!/bin/sh\nprintf '%s\n' \"$@\" > \"$CAPTURE\"\n"
+	require.NoError(t, os.WriteFile(mkfsPath, []byte(script), 0o700))
+
+	originalPath := os.Getenv("PATH")
+	originalCapture := os.Getenv("CAPTURE")
+	defer func() {
+		_ = os.Setenv("PATH", originalPath)
+		_ = os.Setenv("CAPTURE", originalCapture)
+	}()
+	require.NoError(t, os.Setenv("PATH", tmpDir+string(os.PathListSeparator)+originalPath))
+	require.NoError(t, os.Setenv("CAPTURE", capturePath))
+
+	err := (&FS{}).format(context.Background(), "/dev/test", "/mnt/test", "xfs")
+	require.NoError(t, err)
+
+	args, err := os.ReadFile(capturePath)
+	require.NoError(t, err)
+	assert.NotContains(t, string(args), "crc=0")
+	assert.NotContains(t, string(args), "finobt=0")
+}
+
 func TestFormat(t *testing.T) {
 	fs := &MockFS{}
 	ctx := context.WithValue(context.Background(), ContextKey("RequestID"), "test-req-id")
