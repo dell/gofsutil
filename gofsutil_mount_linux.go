@@ -152,40 +152,42 @@ func (fs *FS) formatAndMount(
 	source, target, fsType string,
 	opts ...string,
 ) error {
+	_, err := fs.formatAndMountWithResult(ctx, source, target, fsType, opts...)
+	return err
+}
+
+// formatAndMountWithResult mounts the given disk, formatting it first when it
+// is unformatted, and reports the XFS format version created.
+func (fs *FS) formatAndMountWithResult(
+	ctx context.Context,
+	source, target, fsType string,
+	opts ...string,
+) (*XFSFormatResult, error) {
 	err := fs.validateMountArgs(source, target, fsType, opts...)
 	if err != nil {
-		return err
+		return nil, err
 	}
 
 	reqID := ctx.Value(ContextKey(RequestID))
-	noDiscard := ctx.Value(ContextKey(NoDiscard))
+	noDiscard := ctx.Value(ContextKey(NoDiscard)) == NoDiscard
 
-	// retrive and remove fsFormatOption from opts if it is passed in
-	var fsFormatOptionString string
-	var fsFormatOption []string
-	if len(opts) > 0 {
-		fsFormatOptionString = opts[len(opts)-1]
-		if strings.HasPrefix(fsFormatOptionString, "fsFormatOption:") {
-			fsFormatOptionString = strings.TrimPrefix(fsFormatOptionString, "fsFormatOption:")
-			fsFormatOption = strings.Split(fsFormatOptionString, " ")
-			opts = opts[0 : len(opts)-1]
-		}
-	}
-
-	opts = append(opts, "defaults")
+	// separate the internal fsFormatOption: and xfsFormatVersion: tokens,
+	// wherever they appear, from the mount options
+	parsed := parseFormatOptions(opts)
+	mountOpts := append(parsed.mountOpts, "defaults")
 	f := log.Fields{
 		"reqID":   reqID,
 		"source":  source,
 		"target":  target,
 		"fsType":  fsType,
-		"options": opts,
+		"options": mountOpts,
 	}
 
 	// Try to mount the disk
 	log.WithFields(f).Info("attempting to mount disk")
-	mountErr := fs.mount(ctx, source, target, fsType, opts...)
+	mountErr := fs.mount(ctx, source, target, fsType, mountOpts...)
 	if mountErr == nil {
-		return nil
+		return &XFSFormatResult{}, nil
 	}
 	log.WithFields(log.Fields{"mountErr": mountErr.Error()}).Info("Mount attempt failed")
 
@@ -194,7 +196,7 @@ func (fs *FS) formatAndMount(
 	existingFormat, err := fs.getDiskFormat(ctx, source)
 	if err != nil {
 		log.WithFields(f).Info("error determining disk format")
-		return err
+		return nil, err
 	}
 
 	f = log.Fields{
@@ -206,135 +208,84 @@ func (fs *FS) formatAndMount(
 	if existingFormat == "" {
 		log.WithFields(f).Info("disk is unformatted")
 		// Disk is unformatted so format it.
-		args := []string{source}
 		// Use 'ext4' as the default
 		if len(fsType) == 0 {
 			fsType = "ext4"
 		}
-
-		// if no fs format option is provided
-		if len(fsFormatOption) == 0 {
-			if fsType == "ext4" || fsType == "ext3" {
-				args = []string{"-F", source}
-				if noDiscard == NoDiscard {
-					// -E nodiscard option to improve mkfs times
-					args = []string{"-F", "-E", "nodiscard", source}
-				}
-			}
-
-			if fsType == "xfs" && noDiscard == NoDiscard {
-				// -K option (nodiscard) to improve mkfs times
-				args = []string{"-K", source}
-			}
-
-			if fsType == "xfs" {
-				args = append(args, "-m", "crc=0")
-			}
-		} else {
-			// user provides format option
-			if noDiscard == NoDiscard {
-				if fsType == "ext4" || fsType == "ext3" {
-					args = append(fsFormatOption, "-E", "nodiscard", source)
-				}
-
-				if fsType == "xfs" {
-					args = append(fsFormatOption, "-K", source)
-				}
-			} else {
-				args = append(fsFormatOption, source)
-			}
-		}
-
 		f["fsType"] = fsType
 		log.WithFields(f).Info(
 			"disk appears unformatted, attempting format")
 
-		log.Infof("mkfs args: %v", args)
-
-		mkfsCmd := fmt.Sprintf("mkfs.%s", fsType)
-		out, err := exec.Command(mkfsCmd, args...).CombinedOutput() // #nosec G204
+		result, err := fs.mkfs(ctx, source, fsType, parsed, noDiscard, f)
 		if err != nil {
-			log.WithFields(f).WithFields(log.Fields{log.FieldError: err.Error(), "out": string(out)}).Error(
-				"format of disk failed")
-		} else {
-			log.WithFields(f).Info("disk successfully formatted")
+			return nil, err
 		}
 
-		// a format of the disk has been attempted, so try mounting it again
+		// the disk has been formatted, so try mounting it again
 		log.WithFields(f).Info("re-attempting disk mount")
-		return fs.mount(ctx, source, target, fsType, opts...)
+		if err := fs.mount(ctx, source, target, fsType, mountOpts...); err != nil {
+			return nil, err
+		}
+		return result, nil
 	}
 
 	// Disk is already formatted and failed to mount
 	if len(fsType) == 0 || fsType == existingFormat {
 		log.WithFields(log.Fields{"ExistingFormat": existingFormat}).Info("Disk failed to mount")
 		// This is mount error
-		return mountErr
+		return nil, mountErr
 	}
 
 	// Block device is formatted with unexpected filesystem
-	return fmt.Errorf(
+	return nil, fmt.Errorf(
 		"failed to mount volume as %q; already contains %s: error: %v",
 		fsType, existingFormat, mountErr)
 }
 
-// format uses unix utils to format and mount the given disk
+// format uses unix utils to format the given disk
 func (fs *FS) format(
 	ctx context.Context,
 	source, target, fsType string,
 	opts ...string,
 ) error {
+	_, err := fs.formatWithResult(ctx, source, target, fsType, opts...)
+	return err
+}
+
+// formatWithResult formats the given disk and reports the XFS format version created.
+func (fs *FS) formatWithResult(
+	ctx context.Context,
+	source, target, fsType string,
+	opts ...string,
+) (*XFSFormatResult, error) {
 	err := fs.validateMountArgs(source, target, fsType, opts...)
 	if err != nil {
-		return err
+		return nil, err
 	}
 
-	reqID := ctx.Value(ContextKey("RequestID"))
-	noDiscard := ctx.Value(ContextKey(NoDiscard))
+	reqID := ctx.Value(ContextKey(RequestID))
+	noDiscard := ctx.Value(ContextKey(NoDiscard)) == NoDiscard
 
-	opts = append(opts, "defaults")
+	parsed := parseFormatOptions(opts)
 	f := log.Fields{
 		"reqID":   reqID,
 		"source":  source,
 		"target":  target,
 		"fsType":  fsType,
-		"options": opts,
+		"options": append(parsed.mountOpts, "defaults"),
 	}
 
 	// Disk is unformatted so format it.
-	args := []string{source}
 	// Use 'ext4' as the default
 	if len(fsType) == 0 {
 		fsType = "ext4"
-	}
-
-	if fsType == "ext4" || fsType == "ext3" {
-		args = []string{"-F", source}
-		if noDiscard == NoDiscard {
-			// -E nodiscard option to improve mkfs times
-			args = []string{"-F", "-E", "nodiscard", source}
-		}
-	}
-
-	if fsType == "xfs" && noDiscard == NoDiscard {
-		// -K option (nodiscard) to improve mkfs times
-		args = []string{"-K", source}
 	}
 
 	f["fsType"] = fsType
 	log.WithFields(f).Info(
 		"disk appears unformatted, attempting format")
 
-	mkfsCmd := fmt.Sprintf("mkfs.%s", fsType)
-	log.Infof("formatting with command: %s %v", mkfsCmd, args)
-	/* #nosec G204 */
-	out, err := exec.Command(mkfsCmd, args...).CombinedOutput()
-	if err != nil {
-		log.WithFields(f).WithFields(log.Fields{log.FieldError: err.Error(), "out": string(out)}).Error(
-			"format of disk failed")
-		return err
-	}
-	return nil
+	return fs.mkfs(ctx, source, fsType, parsed, noDiscard, f)
 }
 
 // bindMount performs a bind mount

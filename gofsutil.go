@@ -54,6 +54,12 @@ type FSinterface interface {
 	blkdiscard(ctx context.Context, devicePath string) (*BlkdiscardResult, error)
 	checkDiscardSupport(ctx context.Context, devicePath string) (*DiscardCapability, error)
 
+	// XFS V4/V5 support — private (architecture-specific)
+	getXFSFormatVersion(ctx context.Context, device string) (string, error)
+	detectNodeXFSCapability(ctx context.Context) (*XFSCapability, error)
+	formatWithResult(ctx context.Context, source, target, fsType string, opts ...string) (*XFSFormatResult, error)
+	formatAndMountWithResult(ctx context.Context, source, target, fsType string, opts ...string) (*XFSFormatResult, error)
+
 	// Architecture agnostic implementations, generally just wrappers
 	GetDiskFormat(ctx context.Context, disk string) (string, error)
 	Format(ctx context.Context, source, target, fsType string, options ...string) error
@@ -85,6 +91,12 @@ type FSinterface interface {
 	Fstrim(ctx context.Context, mountPoint string) (*FstrimResult, error)
 	Blkdiscard(ctx context.Context, devicePath string) (*BlkdiscardResult, error)
 	CheckDiscardSupport(ctx context.Context, devicePath string) (*DiscardCapability, error)
+
+	// XFS V4/V5 support — public (architecture-agnostic wrappers)
+	GetXFSFormatVersion(ctx context.Context, device string) (string, error)
+	DetectNodeXFSCapability(ctx context.Context) (*XFSCapability, error)
+	FormatWithResult(ctx context.Context, source, target, fsType string, options ...string) (*XFSFormatResult, error)
+	FormatAndMountWithResult(ctx context.Context, source, target, fsType string, options ...string) (*XFSFormatResult, error)
 }
 
 // MultipathDevDiskByIDPrefix is a pathname prefix for items located in /dev/disk/by-id

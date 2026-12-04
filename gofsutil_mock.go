@@ -54,6 +54,15 @@ var (
 	// GOFSMockDiscardCapability is returned by CheckDiscardSupport in mock mode when set.
 	GOFSMockDiscardCapability *DiscardCapability
 
+	// GOFSMockXFSFormatVersion is returned by GetXFSFormatVersion in mock mode when set (default "v5").
+	GOFSMockXFSFormatVersion string
+	// GOFSMockXFSCapability is returned by DetectNodeXFSCapability in mock mode when set
+	// (default: V4 and V5 supported).
+	GOFSMockXFSCapability *XFSCapability
+	// GOFSMockXFSFormatResult is returned by FormatWithResult and FormatAndMountWithResult
+	// in mock mode when set (default: empty result).
+	GOFSMockXFSFormatResult *XFSFormatResult
+
 	// GOFSMock allows you to induce errors in the various routine.
 	GOFSMock struct {
 		InduceBindMountError              bool
@@ -83,6 +92,8 @@ var (
 		InduceFstrimError                 bool
 		InduceBlkdiscardError             bool
 		InduceCheckDiscardSupportError    bool
+		InduceGetXFSFormatVersionError    bool
+		InduceDetectXFSCapabilityError    bool
 	}
 )
 
@@ -627,4 +638,70 @@ func (fs *mockfs) checkDiscardSupport(_ context.Context, _ string) (*DiscardCapa
 // CheckDiscardSupport delegates to fs.checkDiscardSupport following the gofsutil mock pattern.
 func (fs *mockfs) CheckDiscardSupport(ctx context.Context, devicePath string) (*DiscardCapability, error) {
 	return fs.checkDiscardSupport(ctx, devicePath)
+}
+
+// ====================================================================
+// XFS V4/V5 mock implementations
+
+func (fs *mockfs) getXFSFormatVersion(_ context.Context, _ string) (string, error) {
+	if GOFSMock.InduceGetXFSFormatVersionError {
+		return "", errors.New("getXFSFormatVersion induced error")
+	}
+	if GOFSMockXFSFormatVersion != "" {
+		return GOFSMockXFSFormatVersion, nil
+	}
+	return XFSFormatVersionV5, nil
+}
+
+// GetXFSFormatVersion delegates to fs.getXFSFormatVersion following the gofsutil mock pattern.
+func (fs *mockfs) GetXFSFormatVersion(ctx context.Context, device string) (string, error) {
+	return fs.getXFSFormatVersion(ctx, device)
+}
+
+func (fs *mockfs) detectNodeXFSCapability(_ context.Context) (*XFSCapability, error) {
+	if GOFSMock.InduceDetectXFSCapabilityError {
+		return nil, fmt.Errorf("%w: detectNodeXFSCapability induced error", ErrXFSCapabilityUnknown)
+	}
+	if GOFSMockXFSCapability != nil {
+		capability := *GOFSMockXFSCapability
+		return &capability, nil
+	}
+	return &XFSCapability{SupportsV4: true, SupportsV5: true}, nil
+}
+
+// DetectNodeXFSCapability delegates to fs.detectNodeXFSCapability following the gofsutil mock pattern.
+func (fs *mockfs) DetectNodeXFSCapability(ctx context.Context) (*XFSCapability, error) {
+	return fs.detectNodeXFSCapability(ctx)
+}
+
+func (fs *mockfs) mockXFSFormatResult() *XFSFormatResult {
+	if GOFSMockXFSFormatResult != nil {
+		result := *GOFSMockXFSFormatResult
+		return &result
+	}
+	return &XFSFormatResult{}
+}
+
+func (fs *mockfs) formatWithResult(ctx context.Context, source, target, fsType string, opts ...string) (*XFSFormatResult, error) {
+	if err := fs.format(ctx, source, target, fsType, opts...); err != nil {
+		return nil, err
+	}
+	return fs.mockXFSFormatResult(), nil
+}
+
+// FormatWithResult delegates to fs.formatWithResult following the gofsutil mock pattern.
+func (fs *mockfs) FormatWithResult(ctx context.Context, source, target, fsType string, options ...string) (*XFSFormatResult, error) {
+	return fs.formatWithResult(ctx, source, target, fsType, options...)
+}
+
+func (fs *mockfs) formatAndMountWithResult(ctx context.Context, source, target, fsType string, opts ...string) (*XFSFormatResult, error) {
+	if err := fs.formatAndMount(ctx, source, target, fsType, opts...); err != nil {
+		return nil, err
+	}
+	return fs.mockXFSFormatResult(), nil
+}
+
+// FormatAndMountWithResult delegates to fs.formatAndMountWithResult following the gofsutil mock pattern.
+func (fs *mockfs) FormatAndMountWithResult(ctx context.Context, source, target, fsType string, options ...string) (*XFSFormatResult, error) {
+	return fs.formatAndMountWithResult(ctx, source, target, fsType, options...)
 }
